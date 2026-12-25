@@ -237,6 +237,7 @@ bool run_direct_window(int dev, int H, int FF, int n_expert, const K::NativeExpe
     pa.n_embd = H; pa.n_ff = FF; pa.steps = steps; pa.scratch = pscr; pa.arrive = parr; pa.diag_m = h_diag;
     pa.stage_stamps_m = steps > 1 ? h_stage : nullptr;
     if (warm) { pa.rq = d_rq; pa.rs = d_rs; }
+    ck(cudaDeviceSynchronize(), "uploads");   // small copies may still be on their way
     if (!K::dec_moe_peer_launch(pa, pblocks, s, false, false, true)) { std::printf("  EXL3 peer launch failed\n"); return false; }
 
     double ring_us = 0;
@@ -383,6 +384,108 @@ void one_case(int dev, const char* lab, int H, int FF, int gt, int dt, int T, in
     check_cpu_ref(H, FF, L, blobs, x.data(), ring, rows, lab);
 }
 
+// Rings one after another in one window, every ring with rows and experts of its own.  The kernel stays resident
+// and reuses its scratch, so a stage that reads a cached copy of an earlier ring's activations shows here and not
+// in the single-ring cases.
+void rings_case(int dev, const char* lab, int H, int FF, int gt, int dt, int T, int steps, std::mt19937& rng) {
+    const int K = 8, nx = 4, n = T * K;
+    const auto L = K::native_expert_layout(gt, dt, H, FF);
+    const auto blobs = exl3_blobs(L, nx, rng);
+    std::normal_distribution<float> nd(0.f, 1.f);
+    ck(cudaSetDevice(dev), "rings dev");
+    cudaStream_t s;
+    ck(cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking), "stream");
+    uint8_t* d_blobs = dmal<uint8_t>(blobs.size());
+    ck(cudaMemcpy(d_blobs, blobs.data(), blobs.size(), cudaMemcpyHostToDevice), "blobs");
+    unsigned long long* d_ptab = dmal<unsigned long long>(nx);
+    std::vector<unsigned long long> ptab;
+    for (int e = 0; e < nx; ++e) ptab.push_back((unsigned long long) (d_blobs + (size_t) e * L.bytes));
+    ck(cudaMemcpy(d_ptab, ptab.data(), ptab.size() * 8, cudaMemcpyHostToDevice), "ptab");
+    K::NativeExpertLayout* d_lay = dmal<K::NativeExpertLayout>(1);
+    ck(cudaMemcpy(d_lay, &L, sizeof(L), cudaMemcpyHostToDevice), "lay");
+    void* pscr = dmal<uint8_t>(K::dec_moe_peer_scratch_bytes(H, FF, true));
+    unsigned int* parr = dmal<unsigned int>(16);
+    K::DmRing* h_rings = hmap<K::DmRing>((size_t) steps);
+    uint8_t* h_xq = hmap<uint8_t>((size_t) T * (H / 32) * 36);
+    float* h_xf = hmap<float>((size_t) steps * T * H);
+    float* h_rows = hmap<float>((size_t) K::kDmCap * H);
+    uint32_t* h_words = hmap<uint32_t>(64);
+    uint32_t* h_diag = hmap<uint32_t>(K::kDmDiagWords);
+    for (size_t i = 0; i < (size_t) steps * T * H; ++i) h_xf[i] = nd(rng);
+    for (int r = 0; r < steps; ++r) {   // every token's first slot on one expert, its second on another
+        K::DmRing& R = h_rings[r];
+        R.n_tok = T; R.layer = 0; R.n_vram = 0; R.n_peer = 2 * T; R.n_cpu = 0;
+        for (int i = 0; i < n; ++i) {
+            R.ids[i] = (r + i % K + (i % K == 1 ? (i / K) % 2 : 0)) % nx;
+            R.kind[i] = i % K < 2 ? 2 : 0;
+        }
+    }
+    K::DmPeerArgs pa;
+    pa.rings_m = h_rings; pa.xq_m = h_xq; pa.xq_stride = 0;
+    pa.xf_m = (const uint8_t*) h_xf; pa.xf_stride = (size_t) T * H * 4;
+    pa.seq_m = h_words + 16; pa.done_m = h_words + 32; pa.rows_m = h_rows;
+    pa.ptr = d_ptab; pa.lay = d_lay; pa.n_expert = nx; pa.k = K; pa.n_embd = H; pa.n_ff = FF;
+    pa.steps = steps; pa.scratch = pscr; pa.arrive = parr; pa.diag_m = h_diag;
+    ck(cudaDeviceSynchronize(), "uploads");
+    if (!K::dec_moe_peer_launch(pa, K::dec_moe_peer_blocks(false, false, false, true), s, false, false, true)) {
+        ++g_fail;
+        return;
+    }
+    std::vector<float> got((size_t) steps * n * H);
+    bool late = false;
+    for (int r = 0; r < steps && !late; ++r) {
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        *(volatile uint32_t*) (h_words + 16) = ((uint32_t) r + 1u) | ((uint32_t) T << 16) | (1u << 28) | (1u << 27);
+        const auto t0 = std::chrono::steady_clock::now();
+        while (*(volatile uint32_t*) (h_words + 32) < (uint32_t) r + 1u && !late)
+            late = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() > 10.0;
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        std::memcpy(got.data() + (size_t) r * n * H, h_rows, (size_t) n * H * 4);
+    }
+    if (late) *(volatile uint32_t*) (h_words + 16) = 0xffffffffu;   // release the window
+    ck(cudaStreamSynchronize(s), "rings window");
+    const std::string ab = K::dec_moe_peer_diag(h_diag);
+    if (late || !ab.empty()) { std::printf("  %s: the window stopped: %s\n", lab, ab.c_str()); ++g_fail; return; }
+
+    float* d_x = dmal<float>((size_t) T * H);
+    void* d_scr = dmal<uint8_t>(K::native_expert_scratch_bytes(L, K::kDmCap));
+    float* d_out = dmal<float>((size_t) K::kDmCap * H);
+    size_t ndiff = 0;
+    int bad_rings = 0;
+    for (int r = 0; r < steps; ++r) {
+        const K::DmRing& R = h_rings[r];
+        Groups G;
+        for (int e = 0; e < nx; ++e) {
+            const size_t at = G.dst.size();
+            for (int i = 0; i < n; ++i)
+                if (R.kind[i] == 2 && R.ids[i] == e) { G.dst.push_back(i); G.tok.push_back(i / K); }
+            if (G.dst.size() == at) continue;
+            G.ptr.push_back(ptab[(size_t) e]);
+            G.start.push_back((int32_t) at);
+        }
+        G.start.push_back((int32_t) G.dst.size());
+        ck(cudaMemcpy(d_x, h_xf + (size_t) r * T * H, (size_t) T * H * 4, cudaMemcpyHostToDevice), "x");
+        G.upload();
+        K::exl3_expert_grouped(L, G.d_ptr, G.d_start, G.d_n, G.d_dst, G.d_tok, K::kDmCap, K::kDmCap, d_x, d_scr, d_out, s, 0);
+        ck(cudaStreamSynchronize(s), "grouped");
+        const auto want = down(d_out, (size_t) n * H);
+        size_t d = 0;
+        for (const int i : G.dst)
+            for (int c = 0; c < H; ++c)
+                d += std::memcmp(&got[((size_t) r * n + i) * H + c], &want[(size_t) i * H + c], 4) != 0;
+        ndiff += d;
+        bad_rings += d != 0;
+        cudaFree(G.d_ptr); cudaFree(G.d_start); cudaFree(G.d_n); cudaFree(G.d_dst); cudaFree(G.d_tok);
+    }
+    if (ndiff) std::printf("  %s: %d of %d rings differ\n", lab, bad_rings, steps);
+    report(lab, 0, ndiff, (size_t) steps * 2 * T * H);
+    cudaFree(d_x); cudaFree(d_scr); cudaFree(d_out); cudaFree(d_blobs); cudaFree(d_ptab); cudaFree(d_lay);
+    cudaFree(pscr); cudaFree(parr);
+    cudaFreeHost(h_rings); cudaFreeHost(h_xq); cudaFreeHost(h_xf); cudaFreeHost(h_rows); cudaFreeHost(h_words);
+    cudaFreeHost(h_diag);
+    cudaStreamDestroy(s);
+}
+
 }  // namespace
 
 void exl3_peer_checks(bool bench) {
@@ -461,6 +564,14 @@ void exl3_peer_checks(bool bench) {
         s.groups = {{0, toks}, {1, {0, 1, 2}}};
         one_case(dev, "EXL3 k2=12 2560x640 group of 12", H, FF, exl3_type(12), exl3_type(12), 12, 8, s, 4, rng);
     }
+    // rings with rows and experts of their own, on a narrow (T 2) and a wide (T 12) group
+    for (int d = 0; d < ndev; ++d)
+        for (int T : {2, 12}) {
+            rings_case(d, "EXL3 k2=12 2048x512 rings", 2048, 512, exl3_type(12), exl3_type(12), T, 48, rng);
+            rings_case(d, "PAIR1 W16 n=40 2048x512 rings", 2048, 512, pair_type(40), pair_type(40), T, 48, rng);
+            rings_case(d, "PAIR1 W18 n=64 2560x640 rings", 2560, 640, pair_w18_type(64), pair_w18_type(64), T, 48, rng);
+        }
+    ck(cudaSetDevice(dev), "dev");
     // batching independence: a token's row alone and in a group of 3 are the same bits
     {
         const int H = 2048, FF = 512;
@@ -590,6 +701,7 @@ void exl3_peer_checks(bool bench) {
         pa.seq_m = h_words + 16; pa.done_m = h_words + 32; pa.rows_m = h_peer;
         pa.ptr = ptab1; pa.lay = d_lay1; pa.n_expert = NE; pa.k = K; pa.n_embd = H; pa.n_ff = FF;
         pa.steps = 1; pa.scratch = pscr; pa.arrive = parr; pa.diag_m = h_diag;
+        ck(cudaDeviceSynchronize(), "uploads");   // small copies may still be on their way
         if (!K::dec_moe_peer_launch(pa, pblocks, s1, false, false, true)) ++g_fail;
         ck(cudaSetDevice(0), "dev0");
         K::DmRouteArgs ra;
@@ -598,6 +710,7 @@ void exl3_peer_checks(bool bench) {
         ra.plan = d_plan; ra.xq = d_xq; ra.ring_m = h_rings; ra.x_m = h_x; ra.xq_m = h_xq;
         ra.host_seq_m = h_words; ra.peer_seq_m = h_words + 16; ra.ring = 1; ra.ctr = d_ctr;
         ra.peer_f32 = true;
+        ck(cudaDeviceSynchronize(), "uploads");   // small copies may still be on their way
         K::dec_moe_route(ra, nullptr);
         ck(cudaStreamSynchronize(nullptr), "route");
         ck(cudaSetDevice(1), "dev1");

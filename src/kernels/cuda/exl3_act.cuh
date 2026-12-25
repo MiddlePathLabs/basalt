@@ -19,6 +19,27 @@
 namespace basalt::kernels {
 namespace {
 
+// Loads of what a stage before this one wrote.  A kernel launched per stage sees them as constant, so they may be
+// non-coherent (ld.global.nc).  BASALT_EXL3_RESIDENT: the peer's kernel stays up and rewrites the same buffers every
+// ring, so there they are coherent loads that the compiler can neither mark constant nor move over a barrier.
+#ifdef BASALT_EXL3_RESIDENT
+__device__ __forceinline__ float stage_ld(const float* p) {
+    float v;
+    asm volatile("ld.global.f32 %0, [%1];" : "=f"(v) : "l"(p) : "memory");
+    return v;
+}
+__device__ __forceinline__ uint2 stage_ld(const uint2* p) {
+    uint2 v;
+    asm volatile("ld.global.v2.u32 {%0, %1}, [%2];" : "=r"(v.x), "=r"(v.y) : "l"(p) : "memory");
+    return v;
+}
+__device__ __forceinline__ float act_ld(const float* p) { return stage_ld(p); }
+__device__ __forceinline__ uint2 act_ld(const uint2* p) { return stage_ld(p); }
+#else
+#define stage_ld(p) (*(p))
+#define act_ld(p) __ldg(p)
+#endif
+
 // The group whose entries [grp_start[g], grp_start[g + 1]) hold e, or -1.
 __device__ __forceinline__ int group_of(const int32_t* __restrict__ grp_start, int ng, int e) {
     if (ng <= 0 || e < grp_start[0] || e >= grp_start[ng]) return -1;
@@ -100,7 +121,7 @@ __device__ __forceinline__ void exl3_in_item(const unsigned long long* __restric
         }
         if (active) {
             const __half* suh = (const __half*) (grp_ptr[g] + vo) + (m ? n_embd + n_ff : 0);
-            v = x[(size_t) ent_tok[e] * n_embd + i] * __half2float(suh[i]);
+            v = stage_ld(x + (size_t) ent_tok[e] * n_embd + i) * __half2float(suh[i]);
         }
     }
     v = fwht128(v, smh, t128);
@@ -131,8 +152,8 @@ __device__ __forceinline__ void exl3_mid_item(const unsigned long long* __restri
     const __half* vec = ok ? (const __half*) (grp_ptr[g] + vo) : nullptr;
     float gv, uv;
     if (ok) {
-        gv = fwht128(gu[(size_t) e * n_ff + i], smh, t128) * __half2float(vec[n_embd + i]);
-        uv = fwht128(gu[((size_t) cap + e) * n_ff + i], smh, t128) * __half2float(vec[2 * n_embd + n_ff + i]);
+        gv = fwht128(stage_ld(gu + (size_t) e * n_ff + i), smh, t128) * __half2float(vec[n_embd + i]);
+        uv = fwht128(stage_ld(gu + ((size_t) cap + e) * n_ff + i), smh, t128) * __half2float(vec[2 * n_embd + n_ff + i]);
         if (swiglu_limit > 0.f) {
             gv = fminf(gv, swiglu_limit);
             uv = fmaxf(fminf(uv, swiglu_limit), -swiglu_limit);
@@ -171,7 +192,7 @@ __device__ __forceinline__ void exl3_out_item(const unsigned long long* __restri
         }
         if (active) {
             svh = (const __half*) (grp_ptr[g] + vo) + 2 * (n_embd + n_ff) + n_ff;
-            v = dn[(size_t) e * n_embd + i];
+            v = stage_ld(dn + (size_t) e * n_embd + i);
         }
     }
     v = fwht128(v, smh, t128);
