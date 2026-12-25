@@ -4,6 +4,7 @@
 // included by the EXL3 peer kernel's translation units (dec_moe_peer_x_*.cu).
 #pragma once
 
+#define BASALT_EXL3_RESIDENT 1   // before the stage headers: this kernel rewrites their buffers every ring
 #include "../../../kernels/cuda/exl3_act.cuh"
 #include "../../../kernels/cuda/exl3_rows_dev.cuh"
 

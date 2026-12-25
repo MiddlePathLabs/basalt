@@ -257,7 +257,7 @@ __device__ __forceinline__ void rec_block(const DecRecArgs& a, int T, int head, 
 #endif
         }
     }
-    pdl_wait();
+    if constexpr (!SUB) pdl_wait();   // SUB: the peer's resident kernel, a plain launch with nothing to wait for
 #if !DM_REC_NO_CLUSTERS
     if constexpr (!SPLIT) asm volatile("barrier.cluster.wait.acquire.aligned;" ::: "memory");
 #endif

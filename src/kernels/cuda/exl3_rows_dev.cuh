@@ -132,8 +132,8 @@ __device__ __forceinline__ void band_rows(const uint32_t* __restrict__ tiles, in
                     uint2 h[4], l[4];
 #pragma unroll
                     for (int i = 0; i < 4; ++i) {
-                        h[i] = __ldg(xh + 32 * b + 16 * half + 4 * i);
-                        if constexpr (!NARROW) l[i] = __ldg(xl + 32 * b + 16 * half + 4 * i);
+                        h[i] = act_ld(xh + 32 * b + 16 * half + 4 * i);
+                        if constexpr (!NARROW) l[i] = act_ld(xl + 32 * b + 16 * half + 4 * i);
                     }
                     if (has_next) rows_cp_async_wait<1>();
                     else rows_cp_async_wait<0>();
@@ -157,7 +157,7 @@ __device__ __forceinline__ void band_rows(const uint32_t* __restrict__ tiles, in
 #pragma unroll 1
                     for (int half = 0; half < 2; ++half) do_half(half);
                 }
-                const float s0 = __ldg(inv0 + b), s1 = __ldg(inv1 + b);
+                const float s0 = act_ld(inv0 + b), s1 = act_ld(inv1 + b);
 #pragma unroll
                 for (int j = 0; j < 4; ++j) {
                     const float sc = j & 1 ? s1 : s0;
@@ -182,7 +182,7 @@ __device__ __forceinline__ void band_rows(const uint32_t* __restrict__ tiles, in
 #pragma unroll 1
         for (int b = b0; b < b1; ++b) {
             const uint32_t* __restrict__ tb = tiles + (size_t) (8 * b) * tile_stride<K2, N>();
-            const float s0 = __ldg(inv0 + b), s1 = __ldg(inv1 + b);
+            const float s0 = act_ld(inv0 + b), s1 = act_ld(inv1 + b);
             float dh[4] = {0.f, 0.f, 0.f, 0.f}, dl[4] = {0.f, 0.f, 0.f, 0.f};
             uint32_t w[8][LW::NW];
             uint2 h[8], l[8];
@@ -190,8 +190,8 @@ __device__ __forceinline__ void band_rows(const uint32_t* __restrict__ tiles, in
             for (int i = 0; i < 8; ++i) lw.load_global(tb + i * tile_stride<K2, N>(), w[i]);
 #pragma unroll
             for (int i = 0; i < 8; ++i) {
-                h[i] = __ldg(xh + 32 * b + 4 * i);
-                if constexpr (!NARROW) l[i] = __ldg(xl + 32 * b + 4 * i);
+                h[i] = act_ld(xh + 32 * b + 4 * i);
+                if constexpr (!NARROW) l[i] = act_ld(xl + 32 * b + 4 * i);
             }
 #pragma unroll
             for (int i = 0; i < 8; ++i) {
@@ -414,8 +414,8 @@ __device__ __forceinline__ void band_rows_pair_dyn(const uint32_t* __restrict__ 
                 uint2 h[4], l[4];
 #pragma unroll
                 for (int i = 0; i < 4; ++i) {
-                    h[i] = __ldg(xh + 32 * b + 16 * half + 4 * i);
-                    if constexpr (!NARROW) l[i] = __ldg(xl + 32 * b + 16 * half + 4 * i);
+                    h[i] = act_ld(xh + 32 * b + 16 * half + 4 * i);
+                    if constexpr (!NARROW) l[i] = act_ld(xl + 32 * b + 16 * half + 4 * i);
                 }
                 if (has_next) rows_cp_async_wait<1>();
                 else rows_cp_async_wait<0>();
@@ -438,7 +438,7 @@ __device__ __forceinline__ void band_rows_pair_dyn(const uint32_t* __restrict__ 
 #pragma unroll 1
                 for (int half = 0; half < 2; ++half) do_half(half);
             }
-            const float s0 = __ldg(inv0 + b), s1 = __ldg(inv1 + b);
+            const float s0 = act_ld(inv0 + b), s1 = act_ld(inv1 + b);
 #pragma unroll
             for (int j = 0; j < 4; ++j) {
                 const float sc = j & 1 ? s1 : s0;
