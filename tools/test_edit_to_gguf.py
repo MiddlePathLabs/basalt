@@ -1,4 +1,4 @@
-"""The three published forms of a projection edit become steps on the right outputs, and refuse what is not one."""
+"""The published forms of a projection edit become steps on the right outputs, and refuse what is not one."""
 import json
 import pathlib
 import struct
@@ -46,16 +46,48 @@ def test_npz_with_a_row_a_layer(tmp_path):
     np.testing.assert_allclose(change(got, "blk.1.ffn_down_shexp"), -2 * Q @ Q.T)
 
 
-def test_safetensors_by_layer(tmp_path):
-    parts = {"B.1": Q, "s.1": np.float32([1, 2])}
+def write_safetensors(path: pathlib.Path, parts: dict[str, np.ndarray]) -> None:
     head, body = {}, b""
     for name, a in parts.items():
         head[name] = {"dtype": "F32", "shape": list(a.shape), "data_offsets": [len(body), len(body) + a.nbytes]}
         body += a.tobytes()
     text = json.dumps(head).encode()
-    (tmp_path / "e.safetensors").write_bytes(struct.pack("<Q", len(text)) + text + body)
+    path.write_bytes(struct.pack("<Q", len(text)) + text + body)
+
+
+def test_safetensors_by_layer(tmp_path):
+    write_safetensors(tmp_path / "e.safetensors", {"B.1": Q, "s.1": np.float32([1, 2])})
     assert edit_to_gguf.convert(tmp_path / "e.safetensors", MISTRAL, tmp_path / "e.gguf") == 1   # layer 1 is a mixer alone
     np.testing.assert_allclose(change(steps(tmp_path / "e.gguf"), "blk.1.attn_output"), -Q @ np.diag([1, 2]) @ Q.T)
+
+
+QWEN = {"gguf_kv": {"general.architecture": "qwen4exp", "qwen4exp.full_attention_interval": 2, "qwen4exp.block_count": 2,
+                    "qwen4exp.expert_count": 4}}
+
+
+def qwen_edit(experts: float = 1.5) -> dict[str, np.ndarray]:
+    at = {"0.linear_attn.out_proj.weight": 1.5, "1.self_attn.o_proj.weight": 1.5, "1.mlp.shared_expert.down_proj.weight": 1.5,
+          "1.mlp.experts.down_proj": experts}
+    return {f"model.language_model.layers.{n}.{k}": v for n, s in at.items() for k, v in (("B", Q), ("s", np.float32([s])))}
+
+
+def test_safetensors_by_tensor(tmp_path):
+    write_safetensors(tmp_path / "e.safetensors", qwen_edit())
+    assert edit_to_gguf.convert(tmp_path / "e.safetensors", QWEN, tmp_path / "e.gguf") == 3   # the experts' two are one step
+    got = steps(tmp_path / "e.gguf")
+    assert {n.split(".output.")[0] for n in got} == {"blk.0.ssm_out", "blk.1.attn_output", "blk.1.ffn_moe"}
+    np.testing.assert_allclose(change(got, "blk.1.ffn_moe"), -1.5 * Q @ Q.T)
+
+
+def test_tensor_refusals(tmp_path):
+    path = tmp_path / "e.safetensors"
+    alone = {n: a for n, a in qwen_edit().items() if ".mlp.experts." not in n}
+    for parts, why in ((qwen_edit(experts=1.0), "differ"), (alone, "differ"),
+                       ({"layers.0.mlp.gate.weight.B": Q}, "not a tensor that writes"),
+                       ({"layers.0.self_attn.o_proj.weight.B": Q}, "one strength")):
+        write_safetensors(path, parts)
+        with pytest.raises(SystemExit, match=why):
+            edit_to_gguf.convert(path, QWEN, tmp_path / "e.gguf")
 
 
 def test_refusals(tmp_path):
@@ -66,4 +98,4 @@ def test_refusals(tmp_path):
     with pytest.raises(SystemExit, match="layer 3"):
         edit_to_gguf.convert(tmp_path / "far.npz", MISTRAL, tmp_path / "e.gguf")
     with pytest.raises(SystemExit, match="takes no such edit"):
-        edit_to_gguf.convert(tmp_path / "far.npz", {"arch": "ernie55"}, tmp_path / "e.gguf")
+        edit_to_gguf.convert(tmp_path / "far.npz", {"arch": "ernie55", "gguf_kv": {}}, tmp_path / "e.gguf")

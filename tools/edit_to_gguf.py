@@ -7,6 +7,7 @@ EDIT is one of the published forms, and PACK the model it is for:
   .npz          Q [n_embd, k] with scales [n_layers, 2] (attention, shared expert)
   .npz          Q [n_embd, k] with blocks, kinds ("mix" or "ffn") and scales, one entry each
   .safetensors  B.<layer> [n_embd, k] and s.<layer> [k], for all that writes the residual in the layer
+  .safetensors  <tensor>.B [n_embd, k] and <tensor>.s [1], for each edited tensor of a Qwen4-Exp checkpoint
 
 The edit is a step on a projection's output, y - s Q (Q^T y): no weight is read or changed.
 """
@@ -25,18 +26,26 @@ from gguf_writer import GGUFWriter  # noqa: E402
 from model_file import ModelFile  # noqa: E402
 
 MAX_HEADER = 32 << 20
+# the residual writers of a Qwen4-Exp checkpoint; its feed-forward's two are one step, on the sum of what they write
+TENSOR = re.compile(r"(?:.*\.)?layers\.(\d+)\.(?:(linear_attn\.out_proj|self_attn\.o_proj)|mlp\.(shared_expert|experts)\.down_proj)(?:\.weight)?\.([Bs])")
 
 
 def writers(meta: dict) -> tuple[str, list[dict[str, list[str]]]]:
     """The architecture a GGUF names and, by layer, the tensors that write the residual after the mixer and after the MLP."""
-    if meta["arch"] == "mistral5":
+    arch = meta.get("arch") or meta["gguf_kv"].get("general.architecture")
+    if arch == "mistral5":
         after = {"-": ["ffn_down"], "E": ["ffn_down_shexp", "ffn_latent_up"]}
         # a layer is a mixer (M or *) and the MLP or the experts behind it
         return "nemochonk", [{"mix": ["attn_output"], "ffn": after.get(layer[1:], [])}
                              for layer in re.findall(r"[M*][-E]?", meta["gguf_kv"]["mistral5.layer_pattern"])]
-    if meta["arch"] == "deepseek41":
+    if arch == "deepseek41":
         return "deepseek41", [{"mix": ["attn_output_b"], "ffn": ["ffn_down_shexp"]}] * int(meta["gguf_kv"]["deepseek41.block_count"])
-    raise SystemExit(f"{meta['arch']}: this model takes no such edit")
+    if arch == "qwen4exp":
+        kv = meta["gguf_kv"]
+        every, ffn = int(kv["qwen4exp.full_attention_interval"]), "ffn_moe" if kv.get("qwen4exp.expert_count") else "ffn_down"
+        return "qwen4exp", [{"mix": ["attn_output" if layer % every == every - 1 else "ssm_out"], "ffn": [ffn]}
+                            for layer in range(int(kv["qwen4exp.block_count"]))]
+    raise SystemExit(f"{arch}: this model takes no such edit")
 
 
 def safetensors(path: pathlib.Path) -> dict[str, np.ndarray]:
@@ -55,10 +64,38 @@ def safetensors(path: pathlib.Path) -> dict[str, np.ndarray]:
     return out
 
 
+def tensor_edits(path: pathlib.Path, t: dict[str, np.ndarray]):
+    """The entries of a file with a basis and a strength for each edited tensor."""
+    found: dict[tuple[int, str], dict[str, np.ndarray]] = {}
+    for name, a in t.items():
+        m = TENSOR.fullmatch(name)
+        if m is None:
+            raise SystemExit(f"{path}: {name} is not a tensor that writes the residual")
+        part = found.setdefault((int(m[1]), "mix" if m[2] else m[3]), {})
+        if m[4] in part:
+            raise SystemExit(f"{path}: {name}: the layer has two of these")
+        part[m[4]] = a
+    for (layer, kind), part in found.items():
+        if part.keys() != {"B", "s"} or part["B"].ndim != 2 or part["s"].size != 1:
+            raise SystemExit(f"{path}: layer {layer} {kind}: expected a basis B and one strength s")
+    for layer, kind in sorted(found):
+        part = found[layer, kind]
+        if kind != "mix":
+            other = found.get((layer, "experts" if kind == "shared_expert" else "shared_expert"))
+            if other is None or not np.array_equal(part["B"], other["B"]) or part["s"].item() != other["s"].item():
+                raise SystemExit(f"{path}: layer {layer}: the shared and the routed experts' edits differ, and one step is made of the two")
+            if kind == "experts":
+                continue
+        yield layer, "mix" if kind == "mix" else "ffn", part["B"], np.full(part["B"].shape[1], part["s"].item())
+
+
 def edits(path: pathlib.Path):
     """(layer, "mix" or "ffn", Q [n_embd, k], strengths [k]) of the file's entries."""
     if path.suffix == ".safetensors":
         t = safetensors(path)
+        if any(name.endswith(".B") for name in t):
+            yield from tensor_edits(path, t)
+            return
         for name in sorted(t):
             if name.startswith("B."):
                 for kind in ("mix", "ffn"):

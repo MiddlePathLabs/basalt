@@ -86,6 +86,7 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
                               v_.batch_rec_ ? std::min(n, v_.batch_seg_max_) : n, n, cs, nullptr, 0, 0, v_.gab_);
         out_proj();
         adapt(l, {{Proj::Out, v_.bo_, N}}, v_.ad_y_, ZV, kAdMain, cs);
+        adapt(l, {{Proj::MixerAfter, v_.bo_, N}}, v_.bo_, N, kAdMain, cs);
         return true;
     }
     // conv, gates, recurrence, gated norm and the output's q8_1 in dec_gdn_rec's one or two launches; at

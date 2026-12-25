@@ -367,6 +367,7 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
     if (!attn_q8) native_quantize_q8_1(v_.attn32_, v_.xq_, (int) (NH * HD), n, cs);
     dense_proj(16, wo->native_type, wo->native_data, v_.xq_, v_.bo_, (int) (NH * HD), (int) N, n, cs);
     adapt(l, {{Proj::O, v_.bo_, N}}, v_.attn32_, NH * HD, kAdMain, cs);
+    adapt(l, {{Proj::MixerAfter, v_.bo_, N}}, v_.bo_, N, kAdMain, cs);
     return true;
 }
 

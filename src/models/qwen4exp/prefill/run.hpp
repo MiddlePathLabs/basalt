@@ -103,6 +103,7 @@ struct Prefill::Run::Chunk {
     struct AdStep { basalt::models::qwen4exp::Proj at; void* y; int64_t ld; };
     void adapt(int64_t l, std::initializer_list<AdStep> places, const uint16_t* x, bool y_f32 = false);
     bool adapted(int64_t l, basalt::models::qwen4exp::Proj at) const;
+    void adapt_output(int64_t l, basalt::models::qwen4exp::Proj at);   // the BF16 rows a half gives the streams, in place
     void adapt_streams(int64_t l);                   // the residual streams after layer l, in FP32
     void adapt_embedding(int64_t t, int64_t rows);   // the token rows emb [t, t + rows) of tok_dev, before they are broadcast
     /// What the adapter adds to the outputs of `n` experts whose rows [bounds[i], bounds[i + 1]) (device; null: one expert's, from row 0) the down product

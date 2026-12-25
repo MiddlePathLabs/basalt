@@ -53,6 +53,8 @@ Places adapter_places(const core::ModelGeometry& g) {
             put(Proj::ExpertDown, (int) g.n_ff, N, {whole(b + "ffn_down_exps.weight")}, {whole(h + "mlp.experts.down_proj")});
             p.list[(size_t) adapter_place(l, Proj::ExpertDown)].experts = (int) g.n_expert;
         }
+        put(Proj::MixerAfter, N, N, {whole(b + (core::is_qsa_layer(g, l) ? "attn_output" : "ssm_out") + ".output")}, {});
+        put(Proj::FfnAfter, N, N, {whole(b + (g.dense() ? "ffn_down" : "ffn_moe") + ".output")}, {});
         put(Proj::Stream, N, N, {}, {});
         p.list[(size_t) adapter_place(l, Proj::Stream)].kind = Place::Kind::Residual;
     }

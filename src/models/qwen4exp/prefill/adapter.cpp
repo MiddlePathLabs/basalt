@@ -19,6 +19,12 @@ void Prefill::Run::Chunk::adapt(int64_t l, std::initializer_list<AdStep> places,
     basalt::adapter::chunk(*g.adapters, m.device, owner.adapter_, steps, x, Num::F16, y_f32 ? Num::F32 : Num::BF16, T, m.ad_z, m.cs);
 }
 
+void Prefill::Run::Chunk::adapt_output(int64_t l, Proj at) {
+    using basalt::adapter::Num;
+    const basalt::adapter::Step rows{adapter_place(l, at), m.bo, N};
+    basalt::adapter::chunk(*g.adapters, m.device, owner.adapter_, {&rows, 1}, m.bo, Num::BF16, Num::BF16, T, m.ad_z, m.cs);
+}
+
 void Prefill::Run::Chunk::adapt_streams(int64_t l) {
     if (!adapted(l, Proj::Stream)) return;
     using basalt::adapter::Num;

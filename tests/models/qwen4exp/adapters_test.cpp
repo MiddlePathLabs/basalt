@@ -67,6 +67,15 @@ int main(int argc, char** argv) {
     check(head.layer == -1 && head.out == kVocabRows && head.gguf[0].name == "output.weight" && embed.kind == Kind::Embedding && embed.in == kVocabRows &&
               stream.kind == Kind::Residual && stream.layer == 3 && stream.in == stream.out,
           "the head, the embedding and the streams after a layer");
+    bool after = true;
+    for (int64_t l = 0; l < g.n_layers; ++l) {
+        const basalt::adapter::Place &mix = p.list[(size_t) adapter_place(l, Proj::MixerAfter)], &ffn = p.list[(size_t) adapter_place(l, Proj::FfnAfter)];
+        const std::string b = "blk." + std::to_string(l) + ".";
+        after = after && mix.layer == l && ffn.layer == l && mix.in == (int) g.n_embd && mix.out == mix.in && ffn.in == mix.in && ffn.out == mix.in &&
+                mix.gguf[0].name == b + (basalt::core::is_qsa_layer(g, l) ? "attn_output" : "ssm_out") + ".output" &&
+                ffn.gguf[0].name == b + (g.dense() ? "ffn_down" : "ffn_moe") + ".output";
+    }
+    check(after, "a step on the output of each layer's mixer and feed-forward");
     check(sets, "attention and DeltaNet layers have their own projections");
     check(layers, "a place's layer, sizes and name are its index's");
     int64_t gdn = 0;

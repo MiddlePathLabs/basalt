@@ -155,6 +155,14 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
         } else {
             if (!moe(l, v)) return false;
         }
+        // a step on the half's output: on its finished rows, so the experts' sum is not left to the write
+        const auto after = half == 0 ? basalt::models::qwen4exp::Proj::MixerAfter : basalt::models::qwen4exp::Proj::FfnAfter;
+        if (adapted(l, after)) {   // (never under TP, which takes no adapters)
+            if (m.comb.Dm != nullptr)
+                moe_combine16(m.comb.Dm, m.comb.slot, m.comb.w, m.comb.shared, m.comb.sg, m.bo, T, m.comb.k, m.cs);
+            m.comb = HcCombine{};
+            adapt_output(l, after);
+        }
         // ---- the hyper-connection write of this half; fused with the next half's read when nothing else touches R
         // in between (not the stage's last half, not before the PLE block of layer 1, not under a steered layer)
         const int64_t nl = half == 0 ? l : l + 1;

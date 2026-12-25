@@ -8,8 +8,9 @@ namespace basalt::models::qwen4exp {
 
 /// A layer's projections. Attention layers have the first four, DeltaNet layers the next five, every layer the next three.
 /// ExpertDown is the routed experts' (none in a dense model). Stream: the residual streams after the layer, a control vector's.
-/// Q holds each head's query and gate.
-enum class Proj : int { Q, K, V, O, Qkv, Z, Alpha, Beta, Out, Gate, Up, Down, ExpertDown, Stream, kCount };
+/// Q holds each head's query and gate. MixerAfter and FfnAfter: steps on what the mixer and the feed-forward (the weighted experts and
+/// the shared one, summed) give the streams, a projection edit's.
+enum class Proj : int { Q, K, V, O, Qkv, Z, Alpha, Beta, Out, Gate, Up, Down, ExpertDown, Stream, MixerAfter, FfnAfter, kCount };
 
 inline int adapter_place(int64_t layer, Proj p) { return (int) layer * (int) Proj::kCount + (int) p; }
 
