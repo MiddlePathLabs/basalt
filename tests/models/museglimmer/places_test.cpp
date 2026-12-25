@@ -34,6 +34,14 @@ int main() {
     check(gate.layer == 1 && gate.in == 6656 && gate.out == 4096 && gate.gguf[0].name == "blk.1.attn_gate.weight" &&
               gate.peft[0].name == "layers.1.self_attn.gate_proj", "the attention's gate");
     check(down.layer == 2 && down.in == 19968 && down.out == 6656 && down.peft[0].name == "layers.2.mlp.down_proj", "the MLP's down");
+    bool after = true;
+    for (int l = 0; l < g.n_layers; ++l) {
+        const std::string b = "blk." + std::to_string(l) + ".";
+        const auto &o = p.list[(size_t) place_of(l, At::OAfter)], &d = p.list[(size_t) place_of(l, At::DownAfter)];
+        after = after && o.layer == l && d.layer == l && o.in == g.n_embd && o.out == o.in && d.in == o.in && d.out == o.in &&
+                o.gguf[0].name == b + "attn_output.output" && d.gguf[0].name == b + "ffn_down.output" && o.peft.empty() && d.peft.empty();
+    }
+    check(after, "steps on the outputs of the attention and the MLP");
     const auto& stream = p.list[(size_t) place_of(0, At::Stream)];
     const auto& embed = p.list[(size_t) embed_place(g)];
     check(stream.kind == basalt::adapter::Place::Kind::Residual && stream.in == stream.out && embed.layer == -1 && embed.in == g.n_vocab,

@@ -23,6 +23,12 @@ adapter::Places adapter_places(const Geometry& g) {
             q.gguf = {{b + gguf + ".weight", 0, 0, 0, 0, {}, {}}};
             q.peft = {{h + peft, 0, 0, 0, 0, {}, {}}};
         };
+        const auto after = [&](At at, const char* tensor) {
+            Place& q = p.list[(size_t) place_of(l, at)];
+            q.layer = l;
+            q.in = q.out = E;
+            q.gguf = {{b + tensor + ".output", 0, 0, 0, 0, {}, {}}};
+        };
         put(At::Q, E, qd, "attn_q", "self_attn.q_proj");
         put(At::Gate, E, qd, "attn_gate", "self_attn.gate_proj");
         put(At::K, E, kd, "attn_k", "self_attn.k_proj");
@@ -31,6 +37,8 @@ adapter::Places adapter_places(const Geometry& g) {
         put(At::MlpGate, E, F, "ffn_gate", "mlp.gate_proj");
         put(At::MlpUp, E, F, "ffn_up", "mlp.up_proj");
         put(At::Down, F, E, "ffn_down", "mlp.down_proj");
+        after(At::OAfter, "attn_output");
+        after(At::DownAfter, "ffn_down");
         Place& s = p.list[(size_t) place_of(l, At::Stream)];
         s.kind = Place::Kind::Residual;
         s.layer = l;

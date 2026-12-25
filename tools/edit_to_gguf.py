@@ -8,6 +8,7 @@ EDIT is one of the published forms, and PACK the model it is for:
   .npz          Q [n_embd, k] with blocks, kinds ("mix" or "ffn") and scales, one entry each
   .safetensors  B.<layer> [n_embd, k] and s.<layer> [k], for all that writes the residual in the layer
   .safetensors  <tensor>.B [n_embd, k] and <tensor>.s [1], for each edited tensor of a Qwen4-Exp checkpoint
+  .safetensors  V.layers.<layer>.<attn|mlp>.V [n_embd, k] and .s [1], for each edited writer of a Muse Glimmer checkpoint
 
 The edit is a step on a projection's output, y - s Q (Q^T y): no weight is read or changed.
 """
@@ -29,6 +30,10 @@ MAX_HEADER = 32 << 20
 # the residual writers of a Qwen4-Exp checkpoint; its feed-forward's two are one step, on the sum of what they write
 TENSOR = re.compile(r"(?:.*\.)?layers\.(\d+)\.(?:(linear_attn\.out_proj|self_attn\.o_proj)|mlp\.(shared_expert|experts)\.down_proj)(?:\.weight)?\.([Bs])")
 
+# a Muse Glimmer file's writers, each basis already behind its post norm's gain, and what those bases were made from
+WRITER = re.compile(r"V\.layers\.(\d+)\.(attn|mlp)\.([Vs])")
+MADE_FROM = re.compile(r"direction|gain\.\d+\.(?:attn|mlp)|layers\.\d+\.[Bs]")
+
 
 def writers(meta: dict) -> tuple[str, list[dict[str, list[str]]]]:
     """The architecture a GGUF names and, by layer, the tensors that write the residual after the mixer and after the MLP."""
@@ -45,6 +50,8 @@ def writers(meta: dict) -> tuple[str, list[dict[str, list[str]]]]:
         every, ffn = int(kv["qwen4exp.full_attention_interval"]), "ffn_moe" if kv.get("qwen4exp.expert_count") else "ffn_down"
         return "qwen4exp", [{"mix": ["attn_output" if layer % every == every - 1 else "ssm_out"], "ffn": [ffn]}
                             for layer in range(int(kv["qwen4exp.block_count"]))]
+    if arch == "museglimmer":
+        return "museglimmer", [{"mix": ["attn_output"], "ffn": ["ffn_down"]}] * int(meta["gguf_kv"]["museglimmer.block_count"])
     raise SystemExit(f"{arch}: this model takes no such edit")
 
 
@@ -89,10 +96,28 @@ def tensor_edits(path: pathlib.Path, t: dict[str, np.ndarray]):
         yield layer, "mix" if kind == "mix" else "ffn", part["B"], np.full(part["B"].shape[1], part["s"].item())
 
 
+def writer_edits(path: pathlib.Path, t: dict[str, np.ndarray]):
+    """The entries of a file with a basis and a strength for each edited writer."""
+    found: dict[tuple[int, str], dict[str, np.ndarray]] = {}
+    for name, a in t.items():
+        m = WRITER.fullmatch(name)
+        if m is not None:
+            found.setdefault((int(m[1]), "mix" if m[2] == "attn" else "ffn"), {})[m[3]] = a
+        elif MADE_FROM.fullmatch(name) is None:
+            raise SystemExit(f"{path}: {name} is not a part of such an edit")
+    for (layer, kind), part in sorted(found.items()):
+        if part.keys() != {"V", "s"} or part["V"].ndim != 2 or part["s"].size != 1:
+            raise SystemExit(f"{path}: layer {layer} {kind}: expected a basis V and one strength s")
+        yield layer, kind, part["V"], np.full(part["V"].shape[1], part["s"].item())
+
+
 def edits(path: pathlib.Path):
     """(layer, "mix" or "ffn", Q [n_embd, k], strengths [k]) of the file's entries."""
     if path.suffix == ".safetensors":
         t = safetensors(path)
+        if any(name.startswith("V.") for name in t):
+            yield from writer_edits(path, t)
+            return
         if any(name.endswith(".B") for name in t):
             yield from tensor_edits(path, t)
             return

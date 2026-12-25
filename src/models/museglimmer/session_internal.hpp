@@ -265,6 +265,8 @@ private:
     void stage(const int32_t* tokens, int rows, int64_t pos0, const int32_t* positions, const model::BatchView* v = nullptr);
     /// The steps of the window's adapters at layer l, behind what read `act` (bf16 rows).
     void adapt(const Shared& x, int l, std::initializer_list<std::pair<At, float*>> to, int64_t ld, const void* act, int rows, cudaStream_t st);
+    /// The steps on layer l's rows `y` themselves (fp32, n_embd wide), in place.
+    void adapt_rows(const Shared& x, int l, At at, float* y, int rows, cudaStream_t st);
     bool touched(int l, At at) const { return adapted_ && m_.adapters()->touches(place_of(l, at)); }
     /// `tree`: the rows' key tables staged in tree_h_ (a tree window's rows; positions then each row's own)
     bool forward(const int32_t* tokens, int rows, int64_t pos0, int head, std::string& err, const int32_t* positions = nullptr,

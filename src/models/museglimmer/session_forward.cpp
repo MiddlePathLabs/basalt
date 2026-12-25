@@ -155,6 +155,12 @@ void Session::adapt(const Shared& x, int l, std::initializer_list<std::pair<At, 
     adapter::window(*m_.adapters(), m_.device(), steps, act, adapter::Num::BF16, adapter::Num::F32, rows, x.io + 2 * x.R, x.ad_z, st);
 }
 
+void Session::adapt_rows(const Shared& x, int l, At at, float* y, int rows, cudaStream_t st) {
+    if (!adapted_) return;
+    const adapter::Step on{place_of(l, at), y, g_.n_embd};
+    adapter::window(*m_.adapters(), m_.device(), {&on, 1}, y, adapter::Num::F32, adapter::Num::F32, rows, x.io + 2 * x.R, x.ad_z, st);
+}
+
 // The layers and the head over `rows` rows (tokens and positions staged): every row's final normed state into x.xn, the
 // head over the last `head` rows into `logits` ([head][V], scaled and softcapped). Every product is the release's NVFP4
 // weights against bf16 activations (A16); an 8-bit pack's are its MXFP8 weights against those rows rounded to Q8_1.
@@ -337,6 +343,7 @@ void Session::layers(Shared& x, int l0, int l1, int rows, cudaStream_t st, bool 
         if (w.stq_o.blob) stq_dense_gemm_prepped(dense_of(w.stq_o), x.tmp, E, rows, x.stq, st);
         else product(x, w.o, x.tmp, E, rows, x.act, st);
         adapt(x, l, {{At::O, x.tmp}}, E, x.act, rows, st);
+        adapt_rows(x, l, At::OAfter, x.tmp, rows, st);
         // the post-attention norm and residual, then the MLP's input
         add_norm_pack(x.x, x.tmp, w.post_attn, g_.post_eps, w.ffn_norm, g_.rms_eps, x.act, rows, E, st);
         // the MLP: gate and up in one call, their SwiGLU out fused into down (or bf16 rows for NVFP4 down)
@@ -370,6 +377,7 @@ void Session::layers(Shared& x, int l0, int l1, int rows, cudaStream_t st, bool 
             else product(x, w.down, x.mlp, E, rows, x.act_h, st);
         }
         adapt(x, l, {{At::Down, x.mlp}}, E, x.act_h, rows, st);
+        adapt_rows(x, l, At::DownAfter, x.mlp, rows, st);
         FfnEnd fe;
         fe.x = x.x, fe.mlp = x.mlp, fe.n_post = w.post_ffw, fe.eps_post = g_.post_eps, fe.eps = g_.rms_eps;
         if (l + 1 < g_.n_layers) {   // the next layer's attention input, or the final norm
@@ -379,8 +387,7 @@ void Session::layers(Shared& x, int l0, int l1, int rows, cudaStream_t st, bool 
         }
         ffn_end(fe, rows, E, st);
         if (touched(l, At::Stream)) {   // the residual itself moves, so what ffn_end made of it is made again
-            const adapter::Step on{place_of(l, At::Stream), x.x, E};
-            adapter::window(*m_.adapters(), m_.device(), {&on, 1}, x.x, adapter::Num::F32, adapter::Num::F32, rows, x.io + 2 * x.R, x.ad_z, st);
+            adapt_rows(x, l, At::Stream, x.x, rows, st);
             if (fe.xn) bk::rms_norm_rows(x.x, fe.next_w, x.xn, rows, E, g_.rms_eps, st);
             else wg::norm_pack(x.x, fe.next_w, g_.rms_eps, E, rows, x.act, nullptr, st);
         }

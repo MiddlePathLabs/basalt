@@ -79,6 +79,28 @@ def test_safetensors_by_tensor(tmp_path):
     np.testing.assert_allclose(change(got, "blk.1.ffn_moe"), -1.5 * Q @ Q.T)
 
 
+MUSE = {"arch": "museglimmer", "gguf_kv": {"museglimmer.block_count": 2}}
+
+
+def muse_edit() -> dict[str, np.ndarray]:
+    other = Q[:, ::-1].copy()
+    return {"direction": Q[:, 0].copy(), "gain.0.attn": Q[:, 0].copy(), "layers.0.B": Q, "layers.0.s": np.float32([1]),
+            "V.layers.0.attn.V": Q, "V.layers.0.attn.s": np.float32([1]), "V.layers.1.mlp.V": other, "V.layers.1.mlp.s": np.float32([0.5])}
+
+
+def test_safetensors_by_writer(tmp_path):
+    write_safetensors(tmp_path / "e.safetensors", muse_edit())
+    assert edit_to_gguf.convert(tmp_path / "e.safetensors", MUSE, tmp_path / "e.gguf") == 2   # the direction itself is not a step
+    got = steps(tmp_path / "e.gguf")
+    np.testing.assert_allclose(change(got, "blk.0.attn_output"), -Q @ Q.T)
+    np.testing.assert_allclose(change(got, "blk.1.ffn_down"), -0.5 * Q @ Q.T)
+    for parts, why in (({**muse_edit(), "lm_head.V": Q}, "not a part"),
+                       ({n: a for n, a in muse_edit().items() if n != "V.layers.0.attn.s"}, "one strength")):
+        write_safetensors(tmp_path / "e.safetensors", parts)
+        with pytest.raises(SystemExit, match=why):
+            edit_to_gguf.convert(tmp_path / "e.safetensors", MUSE, tmp_path / "e.gguf")
+
+
 def test_tensor_refusals(tmp_path):
     path = tmp_path / "e.safetensors"
     alone = {n: a for n, a in qwen_edit().items() if ".mlp.experts." not in n}
