@@ -92,6 +92,7 @@ bool Session::run_body(const int32_t* tokens, int R, int64_t pos0, int head_rows
         *pos_h_ = (int32_t) pos0;
         cudaMemcpyAsync(pos_d_, pos_h_, 4, cudaMemcpyHostToDevice, stream_);
     }
+    stage_adapters(R);
     fill_streams(e_, E, R, X_, stream_);
     if (!m_.diag_dump().empty()) dump("hc_init", X_, (int64_t) R * 4 * E);
     ring_wait_idle();
@@ -137,6 +138,7 @@ bool Session::run_body(const int32_t* tokens, int R, int64_t pos0, int head_rows
             bk::hc_post(mlp2_, X_, coef_, bk::kHcCoef, R, E, Xn_, stream_);
         }
         std::swap(X_, Xn_);
+        adapt(l, At::Stream, X_, R);
         if (!m_.diag_dump().empty()) dump("l_out-" + std::to_string(l), X_, (int64_t) R * 4 * E);
         if (prefill_live_ && *prefill_live_ && l + 1 < g_.n_layers)
             (*prefill_live_)(prefill_t0_ + (int) ((int64_t) prefill_n_ * (l + 1) / g_.n_layers));
@@ -209,6 +211,7 @@ bool Session::run_layers_range(const int32_t* tokens, int R, int64_t pos0, int l
             bk::hc_post(mlp2_, X_, coef_, bk::kHcCoef, R, E, Xn_, stream_);
         }
         std::swap(X_, Xn_);
+        adapt(l, At::Stream, X_, R);
     }
     return true;
 }
@@ -228,6 +231,7 @@ bool Session::run_body_stage0(const int32_t* tokens, int R, int64_t pos0, std::s
         *pos_h_ = (int32_t) pos0;
         cudaMemcpyAsync(pos_d_, pos_h_, 4, cudaMemcpyHostToDevice, stream_);
     }
+    stage_adapters(R);
     fill_streams(e_, E, R, X_, stream_);
     ring_wait_idle();
     ring_layer_[0] = ring_layer_[1] = -1;
@@ -320,6 +324,7 @@ bool Session::hand_off_in(int R, int64_t pos0, std::string& err) {
         *pos_h_ = (int32_t) pos0;
         cudaMemcpyAsync(pos_d_, pos_h_, 4, cudaMemcpyHostToDevice, stream_);
     }
+    stage_adapters(R);
     ring_join();
     ring_layer_[0] = ring_layer_[1] = -1;
     if (cudaMemcpyAsync(X_, hand_.last, (size_t) floats * 4, cudaMemcpyHostToDevice, stream_) != cudaSuccess) {
@@ -370,6 +375,7 @@ bool Session::hand_off(int R, int64_t pos0, std::string& err) {
         *pos_h_ = (int32_t) pos0;
         cudaMemcpyAsync(pos_d_, pos_h_, 4, cudaMemcpyHostToDevice, stream_);
     }
+    stage_adapters(R);
     ring_join();
     ring_layer_[0] = ring_layer_[1] = -1;
     return cudaMemcpyAsync(X_, slot, (size_t) floats * 4, cudaMemcpyHostToDevice, stream_) == cudaSuccess;

@@ -25,6 +25,7 @@ constexpr int kZeroCopyRows = 6144;            // row cap per zero-copy launch s
 constexpr int kMmqTile = 128;                  // the widest column tile of an MMQ product
 constexpr int kLaunchRows = 32768;              // most (row, expert) pairs of one prompt launch
 constexpr int kFp4MinRows = 256;                // shortest prompt chunk routed to 2-term FP4 MoE
+constexpr int kAdaptRows = 4 * kAttRows;       // rows of one step of an adapter (a residual stream's: four a token)
 constexpr int kSwaStep = 256;                  // a ring's rows written, then read, at a time: a prompt step's in pieces (the rings' room)
 constexpr int kRawRing = kSwaStep + 16;        // the indexer's rows of the last positions (a multiple of the pool size)
 constexpr uint64_t kModuleRoom = 4ull << 27;   // kernel modules + graphs still to load when the tier opens (512 MiB)
@@ -133,6 +134,8 @@ struct Scratch {
     // a batch window's row buffers, its head's rows and logits: made at the first window wider than a session's own
     Bufs wide;
     float *wide_fin = nullptr, *wide_logits = nullptr;
+    int32_t* ad_rows = nullptr;   // with adapters: each window row's,
+    float* ad_z = nullptr;        // and their steps' scratch
     std::vector<cudaGraphExec_t> gbx;   // a batch window's graphs by layer and row bucket (layer_batched): they hold no session's state
     // the doorbell (mapped): the router's ids and [0] the ids' sequence word, [1] the word a weighted sum waits for; a card's
     // windows and graphs ring it whatever session runs them

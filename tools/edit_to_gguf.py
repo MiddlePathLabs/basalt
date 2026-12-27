@@ -6,6 +6,8 @@
 EDIT is one of the published forms, and PACK the model it is for:
   .npz          Q [n_embd, k] with scales [n_layers, 2] (attention, shared expert)
   .npz          Q [n_embd, k] with blocks, kinds ("mix" or "ffn") and scales, one entry each
+  .npz          r_biproj [n_layers, n_embd], a direction a layer and no strengths: 1 on every layer, so that the adapter
+                entry's `scale` and `layers` set them
   .safetensors  B.<layer> [n_embd, k] and s.<layer> [k], for all that writes the residual in the layer
   .safetensors  <tensor>.B [n_embd, k] and <tensor>.s [1], for each edited tensor of a Qwen4-Exp checkpoint
   .safetensors  V.layers.<layer>.<attn|mlp>.V [n_embd, k] and .s [1], for each edited writer of a Muse Glimmer checkpoint
@@ -50,6 +52,11 @@ def writers(meta: dict) -> tuple[str, list[dict[str, list[str]]]]:
         every, ffn = int(kv["qwen4exp.full_attention_interval"]), "ffn_moe" if kv.get("qwen4exp.expert_count") else "ffn_down"
         return "qwen4exp", [{"mix": ["attn_output" if layer % every == every - 1 else "ssm_out"], "ffn": [ffn]}
                             for layer in range(int(kv["qwen4exp.block_count"]))]
+    if arch == "hy4flash":
+        kv = meta["gguf_kv"]
+        dense = int(kv["hy_v4_flash.leading_dense_block_count"])
+        return "hy4flash", [{"mix": ["attn_output"], "ffn": ["ffn_down"] if layer < dense else ["ffn_down_shexp", "ffn_routed_up"]}
+                            for layer in range(int(kv["hy_v4_flash.block_count"]))]
     if arch == "museglimmer":
         return "museglimmer", [{"mix": ["attn_output"], "ffn": ["ffn_down"]}] * int(meta["gguf_kv"]["museglimmer.block_count"])
     raise SystemExit(f"{arch}: this model takes no such edit")
@@ -127,6 +134,11 @@ def edits(path: pathlib.Path):
                     yield int(name[2:]), kind, t[name], t["s." + name[2:]]
         return
     with np.load(path, allow_pickle=False) as z:
+        if "r_biproj" in z.files:
+            for layer, r in enumerate(z["r_biproj"]):
+                for kind in ("mix", "ffn"):
+                    yield layer, kind, r[:, None], np.ones(1)
+            return
         q, scales = z["Q"], z["scales"]
         if "blocks" in z.files:
             entries = zip(z["blocks"].tolist(), z["kinds"].tolist(), scales.tolist(), strict=True)

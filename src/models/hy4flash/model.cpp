@@ -429,6 +429,10 @@ model::Result Hy4Model::plan(const model::LoadRequest& req, core::LoadPlan& read
     std::string err;
     const std::string& path = req.paths.front();
     if (!open_pack(path, pack_, err)) return {model::Status::Error, "hy4flash: " + err};
+    if (!req.adapters.empty()) {   // read before any weight moves
+        if (!bank_.read(adapter_places(pack_.geo), req.adapters, err)) return {model::Status::Error, core::refuse_settings("--adapter: " + err)};
+        pack_.geo.adapter_rank = std::max(1, bank_.max_rank());
+    }
     cudaGetDevice(&device_);
     const Geometry& g = pack_.geo;
     tier_lo_ = {g.n_dense, g.n_dense};
@@ -598,6 +602,10 @@ model::Result Hy4Model::plan(const model::LoadRequest& req, core::LoadPlan& read
         reads.add(it);
         dense += d.bytes;
         dev_.emplace(name, std::move(d));
+    }
+    for (int c = 0; adapters() != nullptr && c < cards(); ++c) {
+        OnDevice here(card_device(c));
+        if (!bank_.upload(err) || !bank_.holds(0, g.n_layers, true, err)) return {model::Status::Error, "hy4flash: " + err};
     }
     // DFLY HOOK: the drafter's weights, with the dense ones so the context is sized after them (no pack drafter, or --spec 0: none)
     spec_ = req.spec;

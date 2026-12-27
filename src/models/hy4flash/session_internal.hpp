@@ -9,6 +9,7 @@
 // attention kernels take a block per row, and the experts are run per row.
 #pragma once
 
+#include "basalt/adapter/apply.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/core/conversation_cache.hpp"
@@ -130,6 +131,9 @@ public:
     // (batch_captured false) and replays the card's graphs by row bucket. A window of more rows than a session's own runs on
     // the card's wide buffers, its experts asked of the tier once for all its rows.
     int batch_rows() const override { return m_.batch_rows(); }
+    uint64_t adapter_id(const std::string& name, bool& known) const override { return adapter::id_of(m_.adapters(), name, known); }
+    bool adapter_decode_only(uint64_t id) const override { return adapter::decode_only_of(m_.adapters(), id); }
+    void set_adapter(uint64_t id) override { adapter_ = m_.adapters() ? m_.adapters()->by_id(id) : adapter::Bank::kBase; }
     bool split_pipeline_draft_on_stage1() const override { return true; }
 
 protected:
@@ -458,11 +462,20 @@ private:
     cudaEvent_t hint_event(int tl) const { return (tl & 1) ? ids_done_ : ids_ev_; }
     void moe_router(int l, int R, int32_t* ids, float* weights, bool lossy);
     void moe_head(int l, int R, bool prompt);
+    void routed_up(int l, int R);
     void moe_tail(int l, int R);
+    // session_adapt.cpp: the adapters' steps. A window that replays graphs or holds several sessions names each row's adapter on
+    // the card (a graph holds the address, not the rows' adapters); any other run is all this session's.
+    int adapter_ = adapter::Bank::kBase;   // the conversation's (set_adapter)
+    bool adapted_ = false;                 // the rows being run have adapters
+    bool ad_window_ = false;               // ... named on the card
+    void stage_adapters(int R);            // on each card, before its first layer
+    bool adapted_layer(int l) const;
+    void adapt(int l, At at, float* y, int rows);
 
     // ---- CUDA graphs of a decode window's layers: the stretches with no position in them, captured once per layer and row
     // count and replayed (the launches of a token were ~2,200 one by one, and the host's launch rate set the pace).
-    std::vector<cudaGraphExec_t> gx_;   // [(R - 1) * n_layers * 3 + l * 3 + part]: this session's own windows' (its caches)
+    std::vector<cudaGraphExec_t> gx_;   // [adapted][(R - 1) * n_layers * 3 + l * 3 + part]: this session's own windows' (its caches)
     bool graphs_ = false;               // this run_rows replays them (a decode window, no dumps, no picture)
     template <class Fn>
     bool replay(int l, int R, int part, Fn&& body, std::string& err) {
@@ -474,8 +487,9 @@ private:
     static int bucket(int R) { return R <= kMaxWindow ? R : (R + kMaxWindow - 1) / kMaxWindow * kMaxWindow; }
     template <class Fn>
     bool replay_in(std::vector<cudaGraphExec_t>& set, int max_rows, int l, int R, int part, Fn&& body, std::string& err) {
-        if (set.empty()) set.assign((size_t) max_rows * g_.n_layers * 3, nullptr);
-        cudaGraphExec_t& ex = set[((size_t) (R - 1) * g_.n_layers + l) * 3 + part];
+        const size_t plain = (size_t) max_rows * g_.n_layers * 3;
+        if (set.empty()) set.assign(plain * (m_.adapters() ? 2 : 1), nullptr);
+        cudaGraphExec_t& ex = set[(adapted_layer(l) ? plain : 0) + ((size_t) (R - 1) * g_.n_layers + l) * 3 + part];
         if (!ex) {
             // instantiating can wait for the card, and any pending MoE group (CPU experts, peer, or file reads) leaves
             // the card spinning on its word: join it before capturing

@@ -46,6 +46,16 @@ def test_npz_with_a_row_a_layer(tmp_path):
     np.testing.assert_allclose(change(got, "blk.1.ffn_down_shexp"), -2 * Q @ Q.T)
 
 
+def test_npz_with_a_direction_a_layer(tmp_path):
+    np.savez(tmp_path / "e.npz", r_biproj=Q.T, r_raw=Q.T * 3, snr=np.float32([1, 2]))
+    hy4 = {"arch": "hy4flash", "gguf_kv": {"hy_v4_flash.block_count": 2, "hy_v4_flash.leading_dense_block_count": 1}}
+    assert edit_to_gguf.convert(tmp_path / "e.npz", hy4, tmp_path / "e.gguf") == 5
+    got = steps(tmp_path / "e.gguf")
+    assert {n.split(".output.")[0] for n in got} == {"blk.0.attn_output", "blk.0.ffn_down", "blk.1.attn_output", "blk.1.ffn_down_shexp",
+                                                     "blk.1.ffn_routed_up"}
+    np.testing.assert_allclose(change(got, "blk.1.ffn_routed_up"), -Q[:, 1:] @ Q[:, 1:].T)
+
+
 def write_safetensors(path: pathlib.Path, parts: dict[str, np.ndarray]) -> None:
     head, body = {}, b""
     for name, a in parts.items():

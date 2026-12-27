@@ -47,6 +47,7 @@ bool Session::ffn(int l, int R, std::string& err, bool fuse_tail) {
                 bk::swiglu_scaled(gate, up, nullptr, nullptr, h_, n, g_.n_ff, g_.n_ff, stream_);
                 gemm(wdn, h_, mlp_, g_.n_ff, E, n);
             }
+            adapt(l, At::DownAfter, mlp_, n);
         }
         xn_ = xn0;
         mlp_ = ml0;
@@ -156,7 +157,7 @@ bool Session::moe(int l, int R, std::string& err, bool fuse_tail) {
     }
     if (diag(l)) dump("moe_lat-" + std::to_string(l), lat_out_, (int64_t) R * L);
     if (diag(l)) dump("xlat-" + std::to_string(l), xlat_, (int64_t) R * L);
-    if (fuse_tail) gemm(T(l, "ffn_routed_up.weight"), lat_out_, moe_out_, g_.n_latent, g_.n_embd, R);
+    if (fuse_tail) routed_up(l, R);
     else moe_tail(l, R);
     return true;
 }
@@ -268,10 +269,16 @@ void Session::moe_head(int l, int R, bool prompt) {
         bk::swiglu_scaled(sg, su, nullptr, nullptr, h_, R, g_.n_ff_exp, g_.n_ff_exp, stream_);
         gemm(wsdn, h_, sh_, g_.n_ff_exp, E, R);
     }
+    adapt(l, At::ShexpAfter, sh_, R);
+}
+
+void Session::routed_up(int l, int R) {
+    gemm(T(l, "ffn_routed_up.weight"), lat_out_, moe_out_, g_.n_latent, g_.n_embd, R);
+    adapt(l, At::RoutedUpAfter, moe_out_, R);
 }
 
 void Session::moe_tail(int l, int R) {
-    gemm(T(l, "ffn_routed_up.weight"), lat_out_, moe_out_, g_.n_latent, g_.n_embd, R);
+    routed_up(l, R);
     add_vectors(moe_out_, sh_, mlp_, R * g_.n_embd, stream_);
 }
 
@@ -353,8 +360,9 @@ bool Session::layer_replayed(int l, int64_t pos0, int R, const bk::HcPlainArgs& 
     xa = X_;
     xb = Xn_;
     if (!replay(l, R, 2, [&] {
-            gemm(T(l, "ffn_routed_up.weight"), lat_out_, moe_out_, g_.n_latent, g_.n_embd, R);
+            routed_up(l, R);
             add_norm_hc_post(moe_out_, sh_, F(l, "post_ffw_norm.weight"), g_.rms_eps, xa, coef_, bk::kHcCoef, R, E, xb, stream_);
+            adapt(l, At::Stream, xb, R);
         }, err))
         return false;
     std::swap(X_, Xn_);
@@ -410,8 +418,9 @@ bool Session::layer_batched(int l, int64_t pos0, int R, const bk::HcPlainArgs& h
     xa = X_;
     xb = Xn_;
     if (!replay_in(sc_->gbx, m_.batch_rows(), l, Rb, 2, [&] {
-            gemm(T(l, "ffn_routed_up.weight"), lat_out_, moe_out_, g_.n_latent, g_.n_embd, Rb);
+            routed_up(l, Rb);
             add_norm_hc_post(moe_out_, sh_, F(l, "post_ffw_norm.weight"), g_.rms_eps, xa, coef_, bk::kHcCoef, Rb, E, xb, stream_);
+            adapt(l, At::Stream, xb, Rb);
         }, err))
         return false;
     std::swap(X_, Xn_);
