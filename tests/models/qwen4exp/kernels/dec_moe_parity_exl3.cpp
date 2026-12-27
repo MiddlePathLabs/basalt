@@ -427,7 +427,7 @@ void rings_case(int dev, const char* lab, int H, int FF, int gt, int dt, int T, 
     pa.ptr = d_ptab; pa.lay = d_lay; pa.n_expert = nx; pa.k = K; pa.n_embd = H; pa.n_ff = FF;
     pa.steps = steps; pa.scratch = pscr; pa.arrive = parr; pa.diag_m = h_diag;
     ck(cudaDeviceSynchronize(), "uploads");
-    if (!K::dec_moe_peer_launch(pa, K::dec_moe_peer_blocks(false, false, false, true), s, false, false, true)) {
+    if (!K::dec_moe_peer_launch(pa, K::dec_moe_peer_blocks(false, false, true), s, false, true)) {
         ++g_fail;
         return;
     }
